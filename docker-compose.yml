@@ -1,14 +1,22 @@
-
 services:
-  portainer:
-    image: portainer/portainer-ce:latest
-    container_name: portainer
-    restart: unless-stopped
-    ports:
-      - "9000:9000"
+  arcane:
+    image: ghcr.io/getarcaneapp/manager:latest
+    container_name: arcane
+    environment:
+      - ARCANE_APP_URL=http://192.168.68.115:3552
+      - PUID=0
+      - PGID=0
+      - TZ=Asia/Kolkata
+      - ARCANE_ENCRYPTION_KEY=${ARCANE_ENCRYPTION_KEY}
+      - ARCANE_PROJECTS_DIRECTORY=/opt/docker
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - portainer_data:/data
+      - arcane_data:/app/data
+      - ./:/opt/docker
+    ports:
+      - "3552:3552"
+    cgroup: host
+    restart: unless-stopped
 
   jellyfin:
     image: lscr.io/linuxserver/jellyfin:latest
@@ -18,9 +26,10 @@ services:
       - PGID=1000
       - TZ=Asia/Kolkata
     volumes:
-      - /home/jay/media/library:/config
-      - /home/jay/media/tvshows:/data/tvshows
-      - /home/jay/media/movies:/data/movies
+      - ./media/library:/config
+      - ./media/tvshows:/data/tvshows
+      - ./media/movies:/data/movies
+      - ./media/music:/data/music
     ports:
       - 8096:8096
       - 8920:8920 #optional
@@ -28,7 +37,210 @@ services:
       - 1900:1900/udp #optional
     restart: unless-stopped
 
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./sonarr/config:/config
+      - ./media/tvshows:/tv
+      - ./media/downloads:/downloads
+    ports:
+      - 8989:8989
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./radarr/config:/config
+      - ./media/movies:/movies
+      - ./media/downloads:/downloads
+    ports:
+      - 7878:7878
+    restart: unless-stopped
+
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./lidarr/config:/config
+      - ./media/music:/music
+      - ./media/downloads:/downloads
+    ports:
+      - 8686:8686
+    restart: unless-stopped
+
+  navidrome:
+    image: deluan/navidrome:latest
+    container_name: navidrome
+    user: "1000:1000"
+    environment:
+      - TZ=Asia/Kolkata
+      - ND_SCANSCHEDULE=1h
+      - ND_LOGLEVEL=info
+      - ND_SESSIONTIMEOUT=24h
+    volumes:
+      - ./navidrome/data:/data
+      - ./media/music:/music:ro
+    ports:
+      - 4533:4533
+    restart: unless-stopped
+
+  octo:
+    image: ghcr.io/winters27/octo:latest
+    container_name: octo
+    environment:
+      - TZ=Asia/Kolkata
+      - OCTO_APP_PORT=5274
+      - Server__Mode=${SERVER_MODE:-Navidrome}
+      - Subsonic__Url=http://navidrome:4533
+      - Subsonic__AdminUsername=${NAVIDROME_ADMIN_USERNAME:-}
+      - Subsonic__AdminPassword=${NAVIDROME_ADMIN_PASSWORD:-}
+      - Library__DownloadPath=/music
+      - YouTube__ShimUrl=http://yt-dlp-shim:8080
+      - Soulseek__BaseUrl=http://slskd:5030
+      - Soulseek__Enabled=${SLSKD_ENABLED:-true}
+      - Soulseek__Username=${SLSKD_USERNAME:-slskd}
+      - Soulseek__Password=${SLSKD_PASSWORD:-slskd}
+      - Soulseek__ShareLibrary=${SLSKD_SHARE_LIBRARY:-true}
+      - Soulseek__SharedFolders=${SLSKD_SHARED_DIR:-[Music]/share}
+      - RadioSources__SonicUrl=http://octo-sonic:8080
+      - Lidarr__BaseUrl=http://lidarr:8686
+      - Lidarr__ApiKey=${LIDARR_API_KEY:-}
+      - LastFm__ApiKey=${LASTFM_API_KEY:-}
+    volumes:
+      - ./octo/config:/app/config
+      - ./media/music:/music
+    ports:
+      - 5274:8080
+    depends_on:
+      - navidrome
+      - yt-dlp-shim
+      - slskd
+    restart: unless-stopped
+
+  yt-dlp-shim:
+    image: ghcr.io/winters27/octo-yt-dlp-shim:latest
+    container_name: yt-dlp-shim
+    environment:
+      - SHIM_THREADS=128
+      - DOWNLOAD_ROOT=/music
+      - YTDLP_PATH=/opt/ytdlp/yt-dlp
+      - META_DB_PATH=/var/lib/ytshim/meta.db
+    volumes:
+      - ./media/music:/music
+      - ytdlp-cache:/root/.cache/yt-dlp
+      - ytshim-cache:/var/lib/ytshim
+      - ytdlp-bin:/opt/ytdlp
+    expose:
+      - "8080"
+    restart: unless-stopped
+
+  octo-sonic:
+    image: ghcr.io/winters27/octo-sonic:latest
+    container_name: octo-sonic
+    init: true
+    environment:
+      - MUSIC_ROOT=/music
+      - ANALYSE_CONCURRENCY=1
+      - SONIC_ENABLED=true
+    volumes:
+      - ./media/music:/music:ro
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 1
+    mem_limit: 2g
+    restart: unless-stopped
+
+  slskd:
+    image: slskd/slskd:latest
+    container_name: slskd
+    environment:
+      - SLSKD_REMOTE_CONFIGURATION=true
+      - SLSKD_DOWNLOADS_DIR=/music
+      - SLSKD_SLSK_LISTEN_PORT=${SLSKD_PEER_PORT:-40300}
+      - SLSKD_SLSK_USERNAME=${SLSKD_SOULSEEK_USERNAME:-}
+      - SLSKD_SLSK_PASSWORD=${SLSKD_SOULSEEK_PASSWORD:-}
+      - SLSKD_USERNAME=${SLSKD_USERNAME:-slskd}
+      - SLSKD_PASSWORD=${SLSKD_PASSWORD:-slskd}
+      - SLSKD_SHARE_FILTER=[\\/]\.octo-;\.octo-tmp$;\.part$;\.tmp$
+      - SLSKD_SHARE_CACHE_RETENTION=1440
+      - SLSKD_UPLOAD_SLOTS=4
+      - SLSKD_UPLOAD_SPEED_LIMIT=2048
+    volumes:
+      - ./slskd/state:/app
+      - ./media/music:/music
+      - ./media/music:/share:ro
+    ports:
+      - 5030:5030
+      - ${SLSKD_PEER_PORT:-40300}:${SLSKD_PEER_PORT:-40300}
+    restart: unless-stopped
+
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      - LOG_LEVEL=info
+      - LOG_HTML=false
+      - CAPTCHA_SOLVER=none
+      - TZ=Asia/Kolkata
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    ports:
+      - 8191:8191
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./prowlarr/config:/config
+    ports:
+      - 9696:9696
+    restart: unless-stopped
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Kolkata
+      - WEBUI_PORT=8080
+    volumes:
+      - ./qbittorrent/config:/config
+      - ./media/downloads:/downloads
+    ports:
+      - 8080:8080
+      - 6881:6881
+      - 6881:6881/udp
+    restart: unless-stopped
 
 volumes:
-  portainer_data:
-
+  arcane_data:
+  ytdlp-cache:
+  ytshim-cache:
+  ytdlp-bin:

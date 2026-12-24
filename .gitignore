@@ -1,0 +1,62 @@
+# ---------------------------------------------------------------------------
+# Runtime data - keep the folder structure, ignore the contents
+# ---------------------------------------------------------------------------
+
+# *arr apps: config databases, logs, covers, backups
+sonarr/config/*
+!sonarr/config/.gitkeep
+radarr/config/*
+!radarr/config/.gitkeep
+prowlarr/config/*
+!prowlarr/config/.gitkeep
+lidarr/config/*
+!lidarr/config/.gitkeep
+
+# Navidrome: database, cache, and metadata
+navidrome/data/*
+!navidrome/data/.gitkeep
+
+# Octo: settings, library index, cover cache
+octo/config/*
+!octo/config/.gitkeep
+
+# slskd: state, partial downloads
+slskd/state/*
+!slskd/state/.gitkeep
+
+# qBittorrent: config, torrent state, logs, GeoIP database
+qbittorrent/config/*
+!qbittorrent/config/.gitkeep
+
+# Jellyfin config (currently mounted from media/library)
+media/library/*
+!media/library/.gitkeep
+
+# Media libraries and downloads - never commit video/audio/subtitle files
+media/movies/*
+!media/movies/.gitkeep
+media/tvshows/*
+!media/tvshows/.gitkeep
+media/music/*
+!media/music/.gitkeep
+media/downloads/*
+!media/downloads/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Secrets and local overrides
+# ---------------------------------------------------------------------------
+.env
+*.env
+!*.env.example
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# OS and editor junk
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp

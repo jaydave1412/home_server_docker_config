@@ -1,19 +1,30 @@
 # Home server Docker configuration
 
-This repository runs the home-server services with Docker Compose. The existing
-media services are unchanged; this page covers the shared Postgres database,
-n8n, its Redis queue, and the S3 backup infrastructure around them.
+This repository runs the home-server services with Docker Compose. The current
+container inventory is below. The later sections document the shared Postgres,
+n8n, Redis queue, and S3 backup setup in detail.
 
-## What runs
+## Current containers
 
-| Service | Purpose |
-| --- | --- |
-| `postgres` | Shared Postgres 18 cluster on Immich's VectorChord-enabled image, with no published host port. |
-| `postgres-provision` | One-shot, idempotent setup of the n8n database/role and the read-only backup role. |
-| `n8n-redis` | Authenticated Redis queue with AOF persistence. Not a cache, and not backed up. |
-| `n8n` | n8n main/web process in queue mode. The only new host-published port, `5678`. |
-| `n8n-worker` | Executes workflows from the Redis queue. Has no port and can be scaled. |
-| `postgres-backup` | Runs the scheduled `pg_dump`/checksum/S3 upload job. |
+| Service | Container | Role | Host ports | Persistent data |
+| --- | --- | --- | --- | --- |
+| `arcane` | `arcane` | Docker web manager | `3552` | `arcane_data`; the repo is mounted at `/opt/docker` |
+| `jellyfin` | `jellyfin` | Media server | `8096`, `8920`, `7359/udp`, `1900/udp` | `media/library` (config), `media/tvshows`, `media/movies` |
+| `sonarr` | `sonarr` | TV library manager | `8989` | `sonarr/config`, `media/tvshows`, `media/downloads` |
+| `radarr` | `radarr` | Movie library manager | `7878` | `radarr/config`, `media/movies`, `media/downloads` |
+| `flaresolverr` | `flaresolverr` | Browser proxy for indexer apps | `8191` | None |
+| `prowlarr` | `prowlarr` | Indexer manager | `9696` | `prowlarr/config` |
+| `qbittorrent` | `qbittorrent` | Torrent client | `8080`, `6881/tcp`, `6881/udp` | `qbittorrent/config`, `media/downloads` |
+| `uptime-kuma` | `uptime-kuma` | Uptime monitoring | `3001` | `uptime-kuma/data` |
+| `postgres` | `home_server_docker_config-postgres-1` | Shared Postgres 18 on Immich's image | None | Named volume `postgres_data` |
+| `postgres-provision` | `home_server_docker_config-postgres-provision-1` | One-shot role/database setup; exits 0 | None | None |
+| `n8n-redis` | `home_server_docker_config-n8n-redis-1` | n8n execution queue (AOF enabled) | None | Named volume `n8n_redis_data` |
+| `n8n` | `home_server_docker_config-n8n-1` | n8n editor, API, and webhook main process | `5678` | Named volume `n8n_data` |
+| `n8n-worker` | `home_server_docker_config-n8n-worker-1` | Executes queued n8n workflows | None | Shares `n8n_data` |
+| `postgres-backup` | `home_server_docker_config-postgres-backup-1` | Scheduled Postgres dump/checksum/S3 upload | None | Generated targets manifest (read-only), temp volume `postgres_backup_tmp` |
+
+The long project-prefixed container names are Compose's defaults for this project
+directory; they change if the project is started under a different name.
 
 Data flow:
 
@@ -73,14 +84,43 @@ has written the manifest and you have deployed it.
 
 - Docker Engine with Compose v2.
 - Terraform **1.10 or newer** (required for S3 native state locking).
-- AWS CLI v2 configured with an administrative profile for the AWS account.
-  Keep that profile for AWS CLI bootstrap and Terraform only; it is never put in
-  `.env`.
+- AWS CLI v2 configured with an administrative profile named `softwave` (or
+  change the name consistently in the commands below). Keep that profile for
+  AWS CLI bootstrap and Terraform only; it is never put in `.env`.
 - A shell with `openssl` (or another way to generate random hex passwords).
 
-The examples use placeholder values such as `<STATE_BUCKET>`. The AWS CLI and
-Terraform commands use the AWS profile configured in the shell that runs them.
-Commands are shown in Bash syntax; adapt quoting for PowerShell.
+The examples use placeholder values such as `<STATE_BUCKET>` and the profile
+`softwave`. Commands are shown in Bash syntax; adapt quoting for PowerShell.
+
+## AWS CLI profile
+
+The examples use the profile name `softwave` for bootstrap commands and
+Terraform. Create/confirm it first:
+
+```bash
+aws configure --profile softwave
+# Or, if the profile uses IAM Identity Center:
+aws sso login --profile softwave
+aws sts get-caller-identity --profile softwave
+```
+
+The profile needs permission to create/configure the S3 state and backup
+buckets and to manage the `postgres-backup` IAM user and its access keys. It is
+the administrative profile; it must not be the restricted backup key stored in
+`.env`.
+
+Terraform does not accept `--profile`. Give it the profile through the
+environment variable:
+
+```bash
+export AWS_PROFILE=softwave
+# PowerShell: $env:AWS_PROFILE = "softwave"
+```
+
+The AWS CLI accepts both this environment variable and the explicit
+`--profile softwave` used in the commands below. If the AWS CLI works but
+Terraform reports `InvalidClientTokenId`, Terraform is using a different profile
+or expired credentials; verify with `aws sts get-caller-identity --profile softwave`.
 
 ## 1. Create the Terraform state bucket with the AWS CLI
 
@@ -92,11 +132,13 @@ Choose a globally unique `<STATE_BUCKET>` and `<AWS_REGION>`, then create it:
 
 ```bash
 # In us-east-1:
-aws s3api create-bucket --bucket <STATE_BUCKET> --region <AWS_REGION>
+aws s3api create-bucket --bucket <STATE_BUCKET> --region <AWS_REGION> \
+  --profile softwave
 
 # In any other region, use the location constraint instead:
 aws s3api create-bucket --bucket <STATE_BUCKET> --region <AWS_REGION> \
-  --create-bucket-configuration LocationConstraint=<AWS_REGION>
+  --create-bucket-configuration LocationConstraint=<AWS_REGION> \
+  --profile softwave
 ```
 
 Protect the state bucket:
@@ -104,17 +146,20 @@ Protect the state bucket:
 ```bash
 aws s3api put-bucket-versioning \
   --bucket <STATE_BUCKET> \
-  --versioning-configuration Status=Enabled
+  --versioning-configuration Status=Enabled \
+  --profile softwave
 
 aws s3api put-bucket-encryption \
   --bucket <STATE_BUCKET> \
   --server-side-encryption-configuration \
-  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}' \
+  --profile softwave
 
 aws s3api put-public-access-block \
   --bucket <STATE_BUCKET> \
   --public-access-block-configuration \
-  'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true'
+  'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true' \
+  --profile softwave
 ```
 
 Do not add lifecycle expiration to this bucket. Leave it outside Terraform and
@@ -157,6 +202,7 @@ permissions to create/configure S3 buckets and IAM users/policies, so run it
 with the administrative AWS profile, not with the restricted backup key.
 
 ```bash
+export AWS_PROFILE=softwave
 terraform init -backend-config=backend.hcl
 terraform plan
 terraform apply
@@ -189,7 +235,7 @@ access key, so the secret never lives in Terraform state. Using the same
 administrative AWS CLI profile:
 
 ```bash
-aws iam create-access-key --user-name postgres-backup
+aws iam create-access-key --user-name postgres-backup --profile softwave
 ```
 
 Use the user name from `terraform output backup_iam_user_name` if you changed
@@ -298,8 +344,8 @@ an exclusive lock. Check the container logs and S3 with the administrative AWS
 CLI profile (the runtime key intentionally cannot list the bucket):
 
 ```bash
-terraform -chdir=infra/terraform output backup_buckets
-aws s3 ls s3://<BUCKET>/postgres/ --recursive
+AWS_PROFILE=softwave terraform -chdir=infra/terraform output backup_buckets
+aws s3 ls s3://<BUCKET>/postgres/ --recursive --profile softwave
 ```
 
 If the manifest is missing or invalid, or if any explicit database include (even
@@ -469,6 +515,7 @@ secondary = {
 ```
 
 ```bash
+export AWS_PROFILE=softwave
 cd infra/terraform
 terraform plan
 terraform apply
@@ -504,8 +551,8 @@ restore, so use the database owner or an administrative role as appropriate.
    for the checksum check:
 
    ```bash
-   aws s3 cp s3://<BUCKET>/postgres/n8n/<path>/<n8n-timestamp>.dump .
-   aws s3 cp s3://<BUCKET>/postgres/n8n/<path>/<n8n-timestamp>.dump.sha256 .
+   aws s3 cp s3://<BUCKET>/postgres/n8n/<path>/<n8n-timestamp>.dump . --profile softwave
+   aws s3 cp s3://<BUCKET>/postgres/n8n/<path>/<n8n-timestamp>.dump.sha256 . --profile softwave
    sha256sum -c <n8n-timestamp>.dump.sha256
    ```
 

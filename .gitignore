@@ -9,24 +9,14 @@ radarr/config/*
 !radarr/config/.gitkeep
 prowlarr/config/*
 !prowlarr/config/.gitkeep
-lidarr/config/*
-!lidarr/config/.gitkeep
-
-# Navidrome: database, cache, and metadata
-navidrome/data/*
-!navidrome/data/.gitkeep
-
-# Octo: settings, library index, cover cache
-octo/config/*
-!octo/config/.gitkeep
-
-# slskd: state, partial downloads
-slskd/state/*
-!slskd/state/.gitkeep
 
 # qBittorrent: config, torrent state, logs, GeoIP database
 qbittorrent/config/*
 !qbittorrent/config/.gitkeep
+
+# Uptime Kuma: database, uploads, logs
+uptime-kuma/data/*
+!uptime-kuma/data/.gitkeep
 
 # Jellyfin config (currently mounted from media/library)
 media/library/*
@@ -37,8 +27,6 @@ media/movies/*
 !media/movies/.gitkeep
 media/tvshows/*
 !media/tvshows/.gitkeep
-media/music/*
-!media/music/.gitkeep
 media/downloads/*
 !media/downloads/.gitkeep
 

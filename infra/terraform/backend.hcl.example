@@ -1,0 +1,5 @@
+bucket       = "replace-with-the-cli-created-terraform-state-bucket"
+region       = "ap-south-1"
+key          = "postgres-backup/terraform.tfstate"
+encrypt      = true
+use_lockfile = true

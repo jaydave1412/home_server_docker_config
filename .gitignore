@@ -40,6 +40,18 @@ media/downloads/*
 *.key
 
 # ---------------------------------------------------------------------------
+# Terraform local state and environment-specific configuration
+# ---------------------------------------------------------------------------
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/*.tfplan
+infra/terraform/crash.log
+infra/terraform/*.tfvars
+!infra/terraform/*.tfvars.example
+infra/terraform/backend.hcl
+
+# ---------------------------------------------------------------------------
 # OS and editor junk
 # ---------------------------------------------------------------------------
 .DS_Store

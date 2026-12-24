@@ -1,0 +1,1 @@
+{"generatedBy":"infra/terraform - do not edit by hand","targets":[{"bucket":"home-server-jay-postgres-backup","excludeDatabases":[],"includeDatabases":["*"],"name":"primary","prefix":"postgres","region":"ap-south-1"}],"version":1}

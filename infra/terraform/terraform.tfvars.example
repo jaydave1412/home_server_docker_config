@@ -1,0 +1,27 @@
+aws_region             = "ap-south-1"
+backup_iam_user_name   = "postgres-backup"
+
+tags = {
+  Environment = "home"
+}
+
+backup_targets = {
+  primary = {
+    # Bucket names are globally unique and must not be the state bucket.
+    bucket = "replace-with-a-globally-unique-backup-bucket"
+    prefix = "postgres"
+
+    retention_days                    = 30
+    noncurrent_version_retention_days = 7
+
+    # "*" means every connectable, non-template database, including databases
+    # added later. Use explicit names to back up selected databases.
+    include_databases = ["*"]
+    exclude_databases = []
+  }
+}
+
+# To add another destination, add another target (for example `secondary`).
+# Terraform creates its bucket, extends the upload policy, and regenerates
+# infra/postgres-backup/generated/targets.json. The bucket must be in
+# aws_region; a different region needs a separate Terraform root/provider.

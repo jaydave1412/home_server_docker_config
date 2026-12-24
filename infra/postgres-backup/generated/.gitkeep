@@ -1,0 +1,4 @@
+# Terraform writes targets.json here during apply.
+# The generated targets.json is intentionally not ignored; commit it after
+# applying Terraform so the Docker host can consume it without running
+# Terraform itself. It contains bucket names and selectors, never credentials.

@@ -1,3 +1,43 @@
+# Shared by the database and the tools that provision or back it up.
+# Both the running database and the backup image use this exact digest.
+x-postgres-image: &postgres-image ghcr.io/immich-app/postgres:18-vectorchord1.5.0@sha256:144a8b17a1ad69b10086b64d5a5a76d360faf40d371f1d9818089329dfa9a122
+
+# n8n's main process and worker must share these settings.
+x-n8n-environment: &n8n-environment
+  DB_TYPE: postgresdb
+  DB_POSTGRESDB_HOST: postgres
+  DB_POSTGRESDB_PORT: "5432"
+  DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME:?Set N8N_DB_NAME}
+  DB_POSTGRESDB_USER: ${N8N_DB_USER:?Set N8N_DB_USER}
+  DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:?Set N8N_DB_PASSWORD}
+  EXECUTIONS_MODE: queue
+  QUEUE_BULL_REDIS_HOST: n8n-redis
+  QUEUE_BULL_REDIS_PORT: "6379"
+  QUEUE_BULL_REDIS_PASSWORD: ${N8N_REDIS_PASSWORD:?Set N8N_REDIS_PASSWORD}
+  N8N_REDIS_KEY_PREFIX: n8n
+  QUEUE_HEALTH_CHECK_ACTIVE: "true"
+  N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY}
+  N8N_LICENSE_ACTIVATION_KEY: ${N8N_LICENSE_ACTIVATION_KEY:-}
+  N8N_HOST: ${N8N_HOST:?Set N8N_HOST}
+  N8N_PORT: "5678"
+  N8N_PROTOCOL: ${N8N_PROTOCOL:?Set N8N_PROTOCOL}
+  N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:?Set N8N_WEBHOOK_URL}
+  N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:?Set N8N_SECURE_COOKIE}
+  N8N_DEFAULT_BINARY_DATA_MODE: database
+  GENERIC_TIMEZONE: Asia/Kolkata
+  TZ: Asia/Kolkata
+
+x-n8n-healthcheck: &n8n-healthcheck
+  test:
+    - CMD
+    - node
+    - -e
+    - "fetch('http://127.0.0.1:5678/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  interval: 15s
+  timeout: 10s
+  retries: 12
+  start_period: 10m
+
 services:
   arcane:
     image: ghcr.io/getarcaneapp/manager:latest
@@ -122,5 +162,153 @@ services:
       - 3001:3001
     restart: unless-stopped
 
+  postgres:
+    image: *postgres-image
+    environment:
+      # Administrative role, used only to initialize/maintain the shared cluster.
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:?Set POSTGRES_SUPERUSER}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - n8n_backend
+    restart: unless-stopped
+
+  # One-shot, idempotent provisioning for the roles/databases managed here.
+  # It runs on every start, so a volume that predates these roles is repaired.
+  postgres-provision:
+    image: *postgres-image
+    entrypoint: ["/bin/bash", "/opt/infra/postgres-provision.sh"]
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_SUPERUSER:?Set POSTGRES_SUPERUSER}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD}
+      N8N_DB_NAME: ${N8N_DB_NAME:?Set N8N_DB_NAME}
+      N8N_DB_USER: ${N8N_DB_USER:?Set N8N_DB_USER}
+      N8N_DB_PASSWORD: ${N8N_DB_PASSWORD:?Set N8N_DB_PASSWORD}
+      POSTGRES_BACKUP_USER: ${POSTGRES_BACKUP_USER:?Set POSTGRES_BACKUP_USER}
+      POSTGRES_BACKUP_PASSWORD: ${POSTGRES_BACKUP_PASSWORD:?Set POSTGRES_BACKUP_PASSWORD}
+    volumes:
+      - ./infra/postgres/provision.sh:/opt/infra/postgres-provision.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - n8n_backend
+    restart: "no"
+
+  n8n-redis:
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    environment:
+      N8N_REDIS_PASSWORD: ${N8N_REDIS_PASSWORD:?Set N8N_REDIS_PASSWORD}
+      TZ: Asia/Kolkata
+    command:
+      - sh
+      - -ec
+      - |
+        exec redis-server \
+          --appendonly yes \
+          --appendfsync everysec \
+          --requirepass "$$N8N_REDIS_PASSWORD"
+    volumes:
+      - n8n_redis_data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'REDISCLI_AUTH="$$N8N_REDIS_PASSWORD" redis-cli ping | grep -q PONG'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - n8n_backend
+    restart: unless-stopped
+
+  n8n:
+    image: docker.io/n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
+    environment:
+      <<: *n8n-environment
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-provision:
+        condition: service_completed_successfully
+      n8n-redis:
+        condition: service_healthy
+    healthcheck: *n8n-healthcheck
+    networks:
+      - default
+      - n8n_backend
+    restart: unless-stopped
+
+  n8n-worker:
+    image: docker.io/n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
+    command: worker
+    environment:
+      <<: *n8n-environment
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      n8n:
+        condition: service_healthy
+      n8n-redis:
+        condition: service_healthy
+    healthcheck: *n8n-healthcheck
+    networks:
+      - default
+      - n8n_backend
+    restart: unless-stopped
+
+  postgres-backup:
+    build:
+      context: ./infra/postgres-backup
+      args:
+        POSTGRES_IMAGE: *postgres-image
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_BACKUP_USER:?Set POSTGRES_BACKUP_USER}
+      PGPASSWORD: ${POSTGRES_BACKUP_PASSWORD:?Set POSTGRES_BACKUP_PASSWORD}
+      BACKUP_TARGETS_FILE: /etc/postgres-backup/targets.json
+      AWS_ACCESS_KEY_ID: ${BACKUP_AWS_ACCESS_KEY_ID:?Set BACKUP_AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_AWS_SECRET_ACCESS_KEY:?Set BACKUP_AWS_SECRET_ACCESS_KEY}
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_RETRY_MODE: standard
+      AWS_MAX_ATTEMPTS: "5"
+      TZ: Asia/Kolkata
+    volumes:
+      - ./infra/postgres-backup/generated:/etc/postgres-backup:ro
+      - postgres_backup_tmp:/var/lib/postgres-backup
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-provision:
+        condition: service_completed_successfully
+    networks:
+      - default
+      - n8n_backend
+    restart: unless-stopped
+
 volumes:
   arcane_data:
+  postgres_data:
+  n8n_data:
+  n8n_redis_data:
+  postgres_backup_tmp:
+
+networks:
+  n8n_backend:
+    internal: true

@@ -1,5 +1,10 @@
 aws_region             = "ap-south-1"
 backup_iam_user_name   = "postgres-backup"
+iam_user_path          = "/home-server/"
+
+waha_media_bucket        = "replace-with-a-globally-unique-waha-media-bucket"
+waha_media_prefix        = "waha-media"
+waha_media_iam_user_name = "waha-media-uploader"
 
 tags = {
   Environment = "home"

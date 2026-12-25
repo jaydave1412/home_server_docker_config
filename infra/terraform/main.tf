@@ -25,4 +25,6 @@ locals {
   }
 
   target_names = sort(keys(local.targets))
+
+  waha_media_prefix = trim(var.waha_media_prefix, "/")
 }

@@ -21,6 +21,22 @@ variable "backup_iam_user_name" {
   }
 }
 
+variable "iam_user_path" {
+  description = "IAM path for Terraform-managed workload users. Changing the path does not rename the users or invalidate their access keys."
+  type        = string
+  default     = "/home-server/"
+  nullable    = false
+
+  validation {
+    condition = (
+      var.iam_user_path != "/" &&
+      length(var.iam_user_path) <= 512 &&
+      can(regex("^/[!-~]+/$", var.iam_user_path))
+    )
+    error_message = "iam_user_path must be a non-root IAM path that starts and ends with '/', uses only printable non-space ASCII characters, and is at most 512 characters."
+  }
+}
+
 variable "backup_targets" {
   description = <<-EOT
     Postgres backup destinations, keyed by a short target name.
@@ -72,6 +88,44 @@ variable "backup_targets" {
       !contains(target.exclude_databases, "*")
     ])
     error_message = "Each target needs a bucket, a non-empty allowed prefix, positive retention periods, at least one included database, and cannot exclude '*'."
+  }
+}
+
+variable "waha_media_bucket" {
+  description = "S3 bucket used by n8n to archive WhatsApp media from selected groups."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.waha_media_bucket))
+    error_message = "waha_media_bucket must be a valid S3 bucket name of 3 to 63 characters."
+  }
+}
+
+variable "waha_media_prefix" {
+  description = "S3 key prefix under which n8n stores archived WhatsApp media."
+  type        = string
+  default     = "waha-media"
+  nullable    = false
+
+  validation {
+    condition = (
+      can(regex("^[A-Za-z0-9._/-]+$", var.waha_media_prefix)) &&
+      length(trim(var.waha_media_prefix, "/")) > 0
+    )
+    error_message = "waha_media_prefix must be a non-empty S3 key prefix containing only letters, digits, dot, underscore, hyphen, or slash."
+  }
+}
+
+variable "waha_media_iam_user_name" {
+  description = "IAM user used by n8n to upload WhatsApp media."
+  type        = string
+  default     = "waha-media-uploader"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.waha_media_iam_user_name))
+    error_message = "waha_media_iam_user_name must be a valid IAM user name of at most 64 characters."
   }
 }
 

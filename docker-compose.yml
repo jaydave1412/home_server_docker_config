@@ -196,6 +196,8 @@ services:
       N8N_DB_NAME: ${N8N_DB_NAME:?Set N8N_DB_NAME}
       N8N_DB_USER: ${N8N_DB_USER:?Set N8N_DB_USER}
       N8N_DB_PASSWORD: ${N8N_DB_PASSWORD:?Set N8N_DB_PASSWORD}
+      WAHA_DB_USER: ${WAHA_DB_USER:?Set WAHA_DB_USER}
+      WAHA_DB_PASSWORD: ${WAHA_DB_PASSWORD:?Set WAHA_DB_PASSWORD}
       POSTGRES_BACKUP_USER: ${POSTGRES_BACKUP_USER:?Set POSTGRES_BACKUP_USER}
       POSTGRES_BACKUP_PASSWORD: ${POSTGRES_BACKUP_PASSWORD:?Set POSTGRES_BACKUP_PASSWORD}
     volumes:
@@ -272,6 +274,50 @@ services:
       - n8n_backend
     restart: unless-stopped
 
+  # WhatsApp HTTP API used by n8n. Session/auth state lives in the shared
+  # Postgres; received media stays in the local waha_media volume. The port is
+  # loopback-only so the dashboard is reached through an SSH tunnel.
+  waha:
+    image: devlikeapro/waha:latest-2026.11.1@sha256:10269d02a020472ca6ed6d58a3a7c3a67cae6a551bb45ebdfe3492077121feaf
+    container_name: waha
+    environment:
+      - TZ=Asia/Kolkata
+      - WHATSAPP_DEFAULT_ENGINE=GOWS
+      - WAHA_NAMESPACE=all
+      - WAHA_SESSION_CONFIG_IGNORE_STATUS=true
+      - WAHA_API_KEY=${WAHA_API_KEY:?Set WAHA_API_KEY}
+      - WAHA_API_KEY_EXCLUDE_PATH=ping
+      - WAHA_DASHBOARD_ENABLED=true
+      - WAHA_DASHBOARD_USERNAME=${WAHA_DASHBOARD_USERNAME:-admin}
+      - WAHA_DASHBOARD_PASSWORD=${WAHA_DASHBOARD_PASSWORD:?Set WAHA_DASHBOARD_PASSWORD}
+      - WHATSAPP_SWAGGER_ENABLED=false
+      - WAHA_PRINT_QR=False
+      - WAHA_BASE_URL=http://waha:3000
+      - WAHA_PUBLIC_URL=${WAHA_PUBLIC_URL:-http://127.0.0.1:3000}
+      - WHATSAPP_SESSIONS_POSTGRESQL_URL=postgres://${WAHA_DB_USER:?Set WAHA_DB_USER}:${WAHA_DB_PASSWORD:?Set WAHA_DB_PASSWORD}@postgres:5432/postgres?sslmode=disable
+      - WAHA_MEDIA_STORAGE=LOCAL
+      - WHATSAPP_FILES_FOLDER=/app/.media
+      - WHATSAPP_FILES_LIFETIME=604800
+    volumes:
+      - waha_media:/app/.media
+    ports:
+      - "${WAHA_BIND_ADDRESS:-127.0.0.1}:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-provision:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/ping >/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    networks:
+      - default
+      - n8n_backend
+    restart: unless-stopped
+
   postgres-backup:
     build:
       context: ./infra/postgres-backup
@@ -302,12 +348,36 @@ services:
       - n8n_backend
     restart: unless-stopped
 
+  # Localhost-only database UI. It reaches Postgres on the internal network and
+  # also joins the default network so Docker can publish its port. The published
+  # port is bound to 127.0.0.1 so the UI is not exposed to the LAN.
+  pgadmin:
+    image: dpage/pgadmin4:9.20.0@sha256:be5b963a2c81bef2aef121e88d0258842b9594f096d83eb95ab6b11f071e1077
+    container_name: pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?Set PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?Set PGADMIN_DEFAULT_PASSWORD}
+      TZ: Asia/Kolkata
+    ports:
+      - "127.0.0.1:5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - default
+      - n8n_backend
+    restart: unless-stopped
+
 volumes:
   arcane_data:
   postgres_data:
+  pgadmin_data:
   n8n_data:
   n8n_redis_data:
   postgres_backup_tmp:
+  waha_media:
 
 networks:
   n8n_backend:
